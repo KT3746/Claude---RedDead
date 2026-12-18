@@ -1149,6 +1149,7 @@ function updateHUD() {
   if (!mis && !G.bounty) obj = '<b>LIVRE</b>Aceite caçadas com o Xerife ou explore o deserto.';
   if (EV.stage === 'chase') obj += '<small>Ladrão: alcance ou derrube o ladrão da bolsa</small>';
   else if (EV.stage === 'return') obj += `<small>Devolva a bolsa para ${EV.victim.name}</small>`;
+  else if (EV.stage === 'hurt') obj += `<small>Ajude ${EV.victim.name}, picado por cobra</small>`;
   let wanted = '';
   if (G.heat > 0) wanted = `PROCURADO ${'★'.repeat(G.heat)}${'☆'.repeat(3 - G.heat)} · ${fmtMoney(G.wanted)}<small>Fuja para longe da lei ou renda-se no Xerife</small>`;
   else if (G.wanted > 0) {
@@ -1509,7 +1510,7 @@ function updateQuest() {
 }
 function questTarget() {
   if (EV.stage === 'chase' && EV.thief) return EV.thief;
-  if (EV.stage === 'return' && EV.victim) return EV.victim;
+  if ((EV.stage === 'return' || EV.stage === 'hurt') && EV.victim) return EV.victim;
   const st = curStep();
   if (G.bounty && G.bounty.stage === 'hunt' && (!st || !st.target() )) return { x: G.bounty.x, z: G.bounty.z };
   const t = st ? st.target() : null;
@@ -1584,12 +1585,13 @@ function getInteraction() {
   const labels = { saloon: 'Entrar no Saloon', hotel: 'Entrar no Hotel', store: 'Entrar no Armazém', bank: 'Entrar no Banco', barber: 'Entrar na Barbearia', church: 'Entrar na Igreja', sheriff: 'Falar com o Xerife', stable: 'Estábulo', post: 'Entrar no Correio', house: 'Bater na porta' };
   for (const b of BUILDINGS) consider(Math.hypot(player.x - b.doorX, player.z - b.doorZ), 2.2, { e: { label: labels[b.id], fn: () => buildingMenu(b) } });
   consider(Math.hypot(player.x - horse.x, player.z - horse.z) - 0.4, 2.6, { e: { label: `Montar ${horse.name}`, fn: mount }, f: { label: 'Acariciar', fn: petHorse } });
-  for (const n of npcs) if (n.alive !== false) consider(Math.hypot(player.x - n.x, player.z - n.z), 2.2, { e: { label: `Cumprimentar ${n.name}`, fn: () => greet(n) } });
+  for (const n of npcs) if (n.alive !== false && !n.hurt) consider(Math.hypot(player.x - n.x, player.z - n.z), 2.2, { e: { label: `Cumprimentar ${n.name}`, fn: () => greet(n) } });
   // o corpo cai para trás: o ponto de revista fica no meio do corpo, não nos pés
   for (const e of lootable()) {
     const cx = e.x - Math.sin(e.heading) * 0.8, cz = e.z - Math.cos(e.heading) * 0.8;
     consider(Math.min(Math.hypot(player.x - cx, player.z - cz), Math.hypot(player.x - e.x, player.z - e.z)) - 0.3, 2.6, { e: { label: 'Revistar o corpo', fn: () => lootBody(e) } });
   }
+  if (EV.stage === 'hurt' && EV.victim) consider(Math.hypot(player.x - EV.victim.x, player.z - EV.victim.z) - 0.6, 2.6, { e: { label: `Ajudar ${EV.victim.name} (tirar o veneno)`, fn: helpVictim } });
   if (EV.stage === 'return' && EV.victim) consider(Math.hypot(player.x - EV.victim.x, player.z - EV.victim.z) - 0.5, 2.6, { e: { label: `Devolver a bolsa a ${EV.victim.name}`, fn: returnPurse } });
   for (const a of animals) if (!a.alive && !a.skinned) consider(Math.hypot(player.x - a.x, player.z - a.z) - 0.4, 2.4, { e: { label: `Esfolar ${ANIMALS[a.type].name}`, fn: () => skinAnimal(a) } });
   for (const it of interactables) consider(Math.hypot(player.x - it.x, player.z - it.z) + 0.3, it.r, { e: { label: it.label, fn: it.fn } });
@@ -2153,7 +2155,34 @@ function startThiefEvent() {
   toast('Ladrão!', `Roubaram a bolsa de ${v.name}. Alcance o ladrão ou derrube ele com um tiro.`, 'gold');
   return true;
 }
+function startSnakeEvent() {
+  const P = anchor();
+  const cands = npcs.filter((n) => n.alive !== false && Math.hypot(n.x - P.x, n.z - P.z) > 10 && Math.hypot(n.x - P.x, n.z - P.z) < 55);
+  if (!cands.length) return false;
+  const v = pick(cands);
+  v.hurt = true; v.flee = 0;
+  Object.assign(EV, { victim: v, stage: 'hurt', hurtT: 120 });
+  say(v, 'Socorro... fui picado por uma cobra!', 3.5);
+  toast('Alguém precisa de ajuda', `${v.name} foi picado por uma cobra e está caído na rua.`, 'gold');
+  return true;
+}
+function recoverVictim(v) {
+  if (!v || !v.hurt) return;
+  v.hurt = false; v.h.root.rotation.x = 0; v.wait = 2;
+}
+function helpVictim() {
+  const v = EV.victim;
+  player.lootT = 1.2;
+  recoverVictim(v);
+  v.heading = Math.atan2(player.x - v.x, player.z - v.z);
+  say(v, pick(['Obrigado... já me sinto melhor.', 'O senhor salvou minha vida!']), 3);
+  if (Math.random() < 0.7) { const r = Math.round(R(2, 4) * 100) / 100; earn(r); toast('Gratidão', `${v.name} te deu ${fmtMoney(r)}.`, 'gold'); }
+  else toast('Ajuda', `${v.name} agradece de coração.`, 'good');
+  G.stats.helped = (G.stats.helped || 0) + 1;
+  endThiefEvent(null);
+}
 function endThiefEvent(msg) {
+  recoverVictim(EV.victim);
   if (msg) toast(...msg);
   EV.stage = null; EV.victim = null; EV.t = R(90, 180);
 }
@@ -2186,10 +2215,15 @@ function updateThiefEvent(dt) {
     if (t && (Math.hypot(t.x - P.x, t.z - P.z) > 90 || (!t.alive && t.deadT > 60))) { scene.remove(t.h.root); EV.thief = null; }
     if (G.state !== 'play' || G.menu || G.fading || G.heat > 0 || !inTownArea(P.x, P.z)) return;
     EV.t -= dt;
-    if (EV.t <= 0) { EV.t = 20; startThiefEvent(); }
+    if (EV.t <= 0) { EV.t = 20; (Math.random() < 0.5 ? startSnakeEvent : startThiefEvent)(); }
   } else {
     const v = EV.victim;
-    if (!v || v.alive === false) return endThiefEvent(['Evento encerrado', 'Tarde demais para devolver a bolsa.']);
+    if (!v || v.alive === false) return endThiefEvent(['Evento encerrado', EV.stage === 'hurt' ? 'Tarde demais para ajudar.' : 'Tarde demais para devolver a bolsa.']);
+    if (EV.stage === 'hurt') {
+      EV.hurtT -= dt;
+      if (Math.random() < dt * 0.15 && Math.hypot(v.x - P.x, v.z - P.z) < 40) say(v, pick(['Alguém me ajude...', 'Senhor! Por favor!', 'Socorro...']), 2.5);
+      if (EV.hurtT <= 0) return endThiefEvent(['Evento encerrado', `Alguém levou ${v.name} ao médico.`]);
+    }
     if (EV.stage === 'chase' && t.alive && Math.hypot(t.x - P.x, t.z - P.z) < (player.mounted ? 3 : 1.8)) purseRecovered('caught');
     if (EV.stage === 'chase' && t.alive && (Math.abs(t.x) > 150 || Math.hypot(t.x - P.x, t.z - P.z) > 85)) {
       scene.remove(t.h.root); EV.thief = null;
@@ -2472,6 +2506,11 @@ function updateNPCs(dt) {
         // um novo morador chega à cidade
         const p = streetPoint(); n.x = p.x; n.z = p.z; n.alive = true; n.looted = false; for (const q of npcs) q.sawBody = false; n.h.root.rotation.x = 0; n.flee = 0; n.wait = 2;
       }
+      continue;
+    }
+    if (n.hurt) { // picado por cobra: deitado no chão esperando ajuda
+      n.y = floorY(n.x, n.z);
+      n.h.root.position.set(n.x, n.y + 0.12, n.z); n.h.root.rotation.x = -Math.PI / 2 * 0.92;
       continue;
     }
     if (G.wanted > 0 && Math.hypot(n.x - player.x, n.z - player.z) < 10) n.flee = Math.max(n.flee || 0, 2);
@@ -2894,4 +2933,4 @@ requestAnimationFrame(frame);
 buildReady();
 
 // Exposto para testes automatizados
-window.__pv3d = { G, WX, EV, startThiefEvent, animals, ANIMALS, skinAnimal, player, horse, npcs, bottles, bandits, BUILDINGS, look, camera, scene, renderer, startGame, shoot, applyQuality, startBounty, banditShoot, hurtPlayer, lootBody, lootable, lawmen, reportCrime, MISSIONS, updateQuest };
+window.__pv3d = { G, WX, EV, startThiefEvent, startSnakeEvent, animals, ANIMALS, skinAnimal, player, horse, npcs, bottles, bandits, BUILDINGS, look, camera, scene, renderer, startGame, shoot, applyQuality, startBounty, banditShoot, hurtPlayer, lootBody, lootable, lawmen, reportCrime, MISSIONS, updateQuest };

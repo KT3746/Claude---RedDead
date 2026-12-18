@@ -41,8 +41,10 @@ de chuva e trovões com relâmpago.
 Evento na cidade (`EV`, `updateThiefEvent`): ladrão rouba a bolsa de um morador e foge; alcance ou derrube
 (atirar nele não é crime) e devolva a bolsa por $3–6. Com a mira travada num inimigo, um tiro certeiro não
 acerta moradores no caminho (`spareInnocents` em `shoot`).
+Segundo evento (mesmo `EV`, stage `'hurt'`): morador picado por cobra fica deitado (`n.hurt`); "Ajudar" tira o
+veneno (70% de chance de $2–4); sem ajuda em 2 min, alguém leva ao médico. Os eventos se alternam ao acaso.
 
-Ideias ainda não feitas no 3D (existem no 2D): outros eventos (morador picado por cobra), trem, fazendas.
+Ideias ainda não feitas no 3D (existem no 2D): trem, fazendas, entregas do correio.
 
 ## Como trabalhar neste projeto
 
