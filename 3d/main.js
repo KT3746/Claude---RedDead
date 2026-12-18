@@ -1147,6 +1147,8 @@ function updateHUD() {
   if (mis && st) obj = `<b>${mis.title.toUpperCase()}</b>${st.text()}`;
   if (G.bounty && !bountyInMission) obj += `<small>${G.bounty.stage === 'hunt' ? `Caçada: elimine ${G.bounty.name}` : `Caçada: volte ao Xerife (${fmtMoney(G.bounty.reward)})`}</small>`;
   if (!mis && !G.bounty) obj = '<b>LIVRE</b>Aceite caçadas com o Xerife ou explore o deserto.';
+  if (EV.stage === 'chase') obj += '<small>Ladrão: alcance ou derrube o ladrão da bolsa</small>';
+  else if (EV.stage === 'return') obj += `<small>Devolva a bolsa para ${EV.victim.name}</small>`;
   let wanted = '';
   if (G.heat > 0) wanted = `PROCURADO ${'★'.repeat(G.heat)}${'☆'.repeat(3 - G.heat)} · ${fmtMoney(G.wanted)}<small>Fuja para longe da lei ou renda-se no Xerife</small>`;
   else if (G.wanted > 0) {
@@ -1506,6 +1508,8 @@ function updateQuest() {
   }
 }
 function questTarget() {
+  if (EV.stage === 'chase' && EV.thief) return EV.thief;
+  if (EV.stage === 'return' && EV.victim) return EV.victim;
   const st = curStep();
   if (G.bounty && G.bounty.stage === 'hunt' && (!st || !st.target() )) return { x: G.bounty.x, z: G.bounty.z };
   const t = st ? st.target() : null;
@@ -1549,6 +1553,7 @@ function lootable() {
   const list = [];
   for (const b of bandits) if (!b.alive && !b.looted) list.push(b);
   for (const l of lawmen) if (!l.alive && !l.looted) list.push(l);
+  if (EV.thief && !EV.thief.alive && !EV.thief.looted) list.push(EV.thief);
   for (const n of npcs) if (n.alive === false && !n.looted) list.push(n);
   return list;
 }
@@ -1585,6 +1590,7 @@ function getInteraction() {
     const cx = e.x - Math.sin(e.heading) * 0.8, cz = e.z - Math.cos(e.heading) * 0.8;
     consider(Math.min(Math.hypot(player.x - cx, player.z - cz), Math.hypot(player.x - e.x, player.z - e.z)) - 0.3, 2.6, { e: { label: 'Revistar o corpo', fn: () => lootBody(e) } });
   }
+  if (EV.stage === 'return' && EV.victim) consider(Math.hypot(player.x - EV.victim.x, player.z - EV.victim.z) - 0.5, 2.6, { e: { label: `Devolver a bolsa a ${EV.victim.name}`, fn: returnPurse } });
   for (const a of animals) if (!a.alive && !a.skinned) consider(Math.hypot(player.x - a.x, player.z - a.z) - 0.4, 2.4, { e: { label: `Esfolar ${ANIMALS[a.type].name}`, fn: () => skinAnimal(a) } });
   for (const it of interactables) consider(Math.hypot(player.x - it.x, player.z - it.z) + 0.3, it.r, { e: { label: it.label, fn: it.fn } });
   return best;
@@ -2045,7 +2051,7 @@ function updateAnimals(dt) {
     let speed = 0, tx = a.tx, tz = a.tz;
     if (a.type === 'coyote') {
       const hungry = nightK > 0.5 || d < 12;
-      a.hunting = hungry && d < 35 && !G.fading && G.state === 'play' && farFromTown(A.x, A.z, 5); // não entram na cidade
+      a.hunting = hungry && d < 35 && !G.fading && !G.menu && G.state === 'play' && farFromTown(A.x, A.z, 5) && WX.rain < 0.6; // não entram na cidade e se escondem na chuva forte
       if (a.hunting) {
         tx = A.x; tz = A.z; speed = player.mounted ? sp.speed * 1.15 : sp.speed;
         if (d < (player.mounted ? 2.2 : 1.5)) { speed = 0; if (a.biteT <= 0) { a.biteT = 1.4; hurtPlayer(8); } }
@@ -2123,6 +2129,92 @@ function skinAnimal(a) {
   toast('Esfolado', `${name} (${fmtMoney(peltPrice(name))} no Armazém).`, 'gold');
 }
 
+// ---------------------------------------------------------------------
+// Evento na cidade: ladrão de bolsa
+// ---------------------------------------------------------------------
+// De tempos em tempos um ladrão rouba a bolsa de um morador e foge para fora
+// da cidade. Alcance (a pé ou a cavalo) ou derrube o ladrão — atirar nele não é
+// crime — e devolva a bolsa ao dono para ganhar uma recompensa.
+const EV = { t: 70, thief: null, victim: null, stage: null }; // stage: 'chase' | 'return'
+const THIEF_LINES = ['Tá bom, tá bom! Toma a bolsa!', 'Não me machuque!', 'Droga!'];
+function inTownArea(x, z) { return Math.abs(x) < 118 && Math.abs(z) < 55; }
+function startThiefEvent() {
+  const P = anchor();
+  const cands = npcs.filter((n) => n.alive !== false && Math.hypot(n.x - P.x, n.z - P.z) > 12 && Math.hypot(n.x - P.x, n.z - P.z) < 60);
+  if (!cands.length) return false;
+  const v = pick(cands);
+  const h = createHuman({ skin: pick(SKINS), shirt: '#7a6a5a', coat: '#3a3530', pants: '#2a2622', hat: '#4a3a2a', bandana: '#6a5a2a', beard: Math.random() < 0.5 });
+  h.root.userData.dynamic = true; scene.add(h.root);
+  const t = { kind: 'thief', x: v.x + 1, z: v.z, y: height(v.x, v.z), heading: 0, phase: 0, move: 0, h, hp: 2, alive: true, fall: 0, deadT: 0, looted: false, caught: false };
+  t.dir = v.x < P.x ? -1 : 1; // foge para o lado da cidade longe do jogador
+  Object.assign(EV, { thief: t, victim: v, stage: 'chase' });
+  v.wait = 4; v.flee = 0;
+  say(v, 'Socorro! Ladrão! Ele levou minha bolsa!', 3);
+  toast('Ladrão!', `Roubaram a bolsa de ${v.name}. Alcance o ladrão ou derrube ele com um tiro.`, 'gold');
+  return true;
+}
+function endThiefEvent(msg) {
+  if (msg) toast(...msg);
+  EV.stage = null; EV.victim = null; EV.t = R(90, 180);
+}
+function purseRecovered(how) {
+  EV.stage = 'return';
+  sfx('pickup');
+  toast('Bolsa recuperada', `Devolva a bolsa para ${EV.victim.name}.`, 'gold');
+  if (how === 'caught') { const t = EV.thief; t.caught = true; say(t, pick(THIEF_LINES), 2); say(player, 'Te peguei!', 1.5); }
+}
+function returnPurse() {
+  const v = EV.victim;
+  const r = Math.round(R(3, 6) * 100) / 100;
+  earn(r);
+  v.wait = 3; v.heading = Math.atan2(player.x - v.x, player.z - v.z);
+  say(v, pick(['Muito obrigado, senhor! Tome, é seu.', 'Deus lhe pague!', 'Um herói de verdade!']), 3);
+  banner('BOLSA DEVOLVIDA', `+${fmtMoney(r)} de recompensa`);
+  G.stats.purses = (G.stats.purses || 0) + 1;
+  endThiefEvent(null);
+}
+function thiefDown() {
+  const t = EV.thief;
+  t.alive = false; t.fall = 0; t.deadT = 0;
+  if (EV.stage === 'chase') purseRecovered('shot');
+}
+function updateThiefEvent(dt) {
+  const P = anchor();
+  const t = EV.thief;
+  if (!EV.stage) {
+    // corpo ou ladrão em fuga somem quando ficam longe
+    if (t && (Math.hypot(t.x - P.x, t.z - P.z) > 90 || (!t.alive && t.deadT > 60))) { scene.remove(t.h.root); EV.thief = null; }
+    if (G.state !== 'play' || G.menu || G.fading || G.heat > 0 || !inTownArea(P.x, P.z)) return;
+    EV.t -= dt;
+    if (EV.t <= 0) { EV.t = 20; startThiefEvent(); }
+  } else {
+    const v = EV.victim;
+    if (!v || v.alive === false) return endThiefEvent(['Evento encerrado', 'Tarde demais para devolver a bolsa.']);
+    if (EV.stage === 'chase' && t.alive && Math.hypot(t.x - P.x, t.z - P.z) < (player.mounted ? 3 : 1.8)) purseRecovered('caught');
+    if (EV.stage === 'chase' && t.alive && (Math.abs(t.x) > 150 || Math.hypot(t.x - P.x, t.z - P.z) > 85)) {
+      scene.remove(t.h.root); EV.thief = null;
+      return endThiefEvent(['O ladrão escapou', 'Ele sumiu no deserto.']);
+    }
+  }
+  if (!EV.thief) return;
+  if (!t.alive) {
+    t.fall = Math.min(1, t.fall + dt * 3); t.deadT += dt;
+    t.h.root.rotation.x = -t.fall * Math.PI / 2; t.h.root.position.y = t.y + t.fall * 0.12;
+    return;
+  }
+  // corre pela rua para fora da cidade (um pouco mais devagar que você correndo)
+  const sp = t.caught ? 3.5 : 4.8;
+  const tx = t.dir * 160, tz = roadZ(tx);
+  const dx = tx - t.x, dz = tz - t.z, dd = Math.hypot(dx, dz) || 1;
+  const moved = moveCircle(t, (dx / dd) * sp * dt, (dz / dd) * sp * dt, 0.3);
+  if (!moved) moveCircle(t, 0, (t.z > 0 ? -1 : 1) * sp * dt, 0.3);
+  t.heading += angDiff(t.heading, Math.atan2(dx, dz)) * clamp(dt * 8, 0, 1);
+  t.phase += dt * 11; t.move = lerp(t.move, 2, clamp(dt * 6, 0, 1));
+  t.y = floorY(t.x, t.z);
+  t.h.root.position.set(t.x, t.y, t.z); t.h.root.rotation.y = t.heading;
+  poseHuman(t.h, { phase: t.phase, move: t.move });
+}
+
 // Mira: acha o alvo mais perto do centro da tela (celular) — nunca moradores
 function targetPoint(t) {
   if (t.kind === 'animal') return new THREE.Vector3(t.x, t.y + ANIMALS[t.type].bodyY, t.z);
@@ -2141,6 +2233,7 @@ function updateLock(dt) {
   const cands = [];
   for (const b of bandits) if (b.alive) cands.push({ t: b, hostile: true, max: 55 });
   if (G.heat > 0) for (const l of lawmen) if (l.alive) cands.push({ t: l, hostile: true, max: 55 });
+  if (EV.thief && EV.thief.alive && EV.stage === 'chase') cands.push({ t: EV.thief, hostile: true, max: 45 });
   for (const a of animals) if (a.alive && a.mesh.root.visible) cands.push({ t: a, hostile: a.hunting, max: 45 });
   for (const b of bottles) if (b.alive) { b.kind = 'bottle'; cands.push({ t: b, hostile: false, max: 32 }); }
   const scored = [];
@@ -2196,6 +2289,9 @@ function shoot() {
   const from = camera.position.clone();
   let dir;
   const lock = IS_TOUCH ? G.lock : null;
+  // Mira travada num inimigo e tiro certeiro: a bala não acerta moradores no caminho
+  // (no celular a trava escolhe o alvo; atingir um inocente na frente seria injusto).
+  let spareInnocents = false;
   if (lock) {
     const tp = targetPoint(lock);
     player.heading = Math.atan2(tp.x - player.x, tp.z - player.z);
@@ -2203,6 +2299,7 @@ function shoot() {
     const moving = player.mounted ? horse.speed > 6 : player.move > 1.2;
     const chance = clamp(0.97 - d * 0.006 - (moving ? 0.12 : 0) - G.drunk / 250, 0.45, 0.97);
     if (Math.random() > chance) tp.add(TMP.set(R(-0.9, 0.9), R(-0.5, 0.7), R(-0.9, 0.9)));
+    else spareInnocents = G.lockHostile;
     dir = tp.sub(from).normalize();
   } else {
     const spread = (mouse.right ? 0.0015 : IS_TOUCH ? 0.01 : 0.006) + G.drunk / 3000;
@@ -2225,9 +2322,10 @@ function shoot() {
   }
   for (const b of bandits) if (b.alive) { const h = rayHitHuman(raycaster.ray, b, best.d); if (h) best = { d: h.along, kind: 'bandit', t: b, head: h.head }; }
   for (const l of lawmen) if (l.alive) { const h = rayHitHuman(raycaster.ray, l, best.d); if (h) best = { d: h.along, kind: 'law', t: l, head: h.head }; }
-  for (const n of npcs) if (n.alive) { const h = rayHitHuman(raycaster.ray, n, best.d); if (h) best = { d: h.along, kind: 'npc', t: n, head: h.head }; }
+  if (EV.thief && EV.thief.alive) { const h = rayHitHuman(raycaster.ray, EV.thief, best.d); if (h) best = { d: h.along, kind: 'thief', t: EV.thief, head: h.head }; }
+  if (!spareInnocents) for (const n of npcs) if (n.alive) { const h = rayHitHuman(raycaster.ray, n, best.d); if (h) best = { d: h.along, kind: 'npc', t: n, head: h.head }; }
   for (const a of animals) if (a.alive) { const h = rayHitAnimal(raycaster.ray, a, best.d); if (h) best = { d: h.along, kind: 'animal', t: a, head: h.head }; }
-  if (!best.point || best.kind === 'bandit' || best.kind === 'law' || best.kind === 'npc' || best.kind === 'animal') best.point = from.clone().addScaledVector(dir, best.d);
+  if (!best.point || best.kind === 'bandit' || best.kind === 'law' || best.kind === 'npc' || best.kind === 'animal' || best.kind === 'thief') best.point = from.clone().addScaledVector(dir, best.d);
 
   spawnTracer(hand, best.point);
   const scr = best.point.clone().project(camera);
@@ -2239,6 +2337,11 @@ function shoot() {
     spawnPuff(best.point, 0x8a1010, 0.35, 0.5);
     if (b.hp <= 0) { banditDown(b); showHitmark(true, sx, sy); if (best.head) toast('Tiro na cabeça!', '', 'gold'); }
     else showHitmark(false, sx, sy);
+  } else if (best.kind === 'thief') {
+    const t = best.t;
+    t.hp -= best.head ? 4 : 1.5;
+    spawnPuff(best.point, 0x8a1010, 0.35, 0.5);
+    if (t.hp <= 0) { thiefDown(); showHitmark(true, sx, sy); } else { showHitmark(false, sx, sy); say(t, 'Ai!', 1); }
   } else if (best.kind === 'law') {
     const l = best.t;
     l.hp -= best.head ? 4 : 1.5;
@@ -2586,6 +2689,7 @@ function drawMinimap() {
     mctx.fillStyle = '#f0c040'; mctx.strokeStyle = '#3a2616'; mctx.lineWidth = 1.5;
     mctx.fillRect(-4.5, -4.5, 9, 9); mctx.strokeRect(-4.5, -4.5, 9, 9); mctx.restore();
   }
+  if (EV.thief && EV.thief.alive && EV.stage === 'chase') { mctx.fillStyle = '#e02020'; mctx.beginPath(); mctx.arc(wx(EV.thief.x), wz(EV.thief.z), 3, 0, 7); mctx.fill(); }
   mctx.fillStyle = '#4a8aff';
   for (const l of lawmen) if (l.alive) { mctx.beginPath(); mctx.arc(wx(l.x), wz(l.z), 2.8, 0, 7); mctx.fill(); }
   mctx.fillStyle = '#e02020';
@@ -2640,6 +2744,7 @@ function frame() {
     updateBandits(dt);
     updateLaw(dt);
     updateAnimals(dt);
+    updateThiefEvent(dt);
     updateQuest();
     updateWorld(dt);
     updateWeather(dt);
@@ -2789,4 +2894,4 @@ requestAnimationFrame(frame);
 buildReady();
 
 // Exposto para testes automatizados
-window.__pv3d = { G, WX, animals, ANIMALS, skinAnimal, player, horse, npcs, bottles, bandits, BUILDINGS, look, camera, scene, renderer, startGame, shoot, applyQuality, startBounty, banditShoot, hurtPlayer, lootBody, lootable, lawmen, reportCrime, MISSIONS, updateQuest };
+window.__pv3d = { G, WX, EV, startThiefEvent, animals, ANIMALS, skinAnimal, player, horse, npcs, bottles, bandits, BUILDINGS, look, camera, scene, renderer, startGame, shoot, applyQuality, startBounty, banditShoot, hurtPlayer, lootBody, lootable, lawmen, reportCrime, MISSIONS, updateQuest };

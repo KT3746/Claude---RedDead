@@ -38,8 +38,11 @@ caça: coelhos, cervos e coiotes (seção "Caça" em `main.js`, `ANIMALS`), esfo
 (tiro na cabeça = pele perfeita, vale o dobro), coiotes atacam à noite fora da cidade.
 Clima (`WX`, `updateWeather`): céu limpo, nublado ou chuva com gotas em volta da câmera, névoa cinza, som
 de chuva e trovões com relâmpago.
+Evento na cidade (`EV`, `updateThiefEvent`): ladrão rouba a bolsa de um morador e foge; alcance ou derrube
+(atirar nele não é crime) e devolva a bolsa por $3–6. Com a mira travada num inimigo, um tiro certeiro não
+acerta moradores no caminho (`spareInnocents` em `shoot`).
 
-Ideias ainda não feitas no 3D (existem no 2D): eventos na cidade, trem, fazendas.
+Ideias ainda não feitas no 3D (existem no 2D): outros eventos (morador picado por cobra), trem, fazendas.
 
 ## Como trabalhar neste projeto
 
